@@ -46,11 +46,11 @@ def remote_run(command):
     if o.channel.recv_exit_status():raise RuntimeError(err or text)
     return text.strip()
 def traffic(path, kind, rate, duration, hold=.1):
-    return subprocess.Popen([sys.executable,str(ROOT/'lab'/'traffic.py'),'--host',a.host,'--kind',kind,'--rate',str(rate),'--duration',str(duration),'--hold',str(hold),'--output',str(path)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    return subprocess.Popen([sys.executable,str(ROOT/'traffic-builder'/'traffic.py'),'--host',a.host,'--kind',kind,'--rate',str(rate),'--duration',str(duration),'--hold',str(hold),'--output',str(path)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 matrix=[(s,policy,r+1) for s in a.scenarios.split(',') for policy in a.policies.split(',') for r in range(a.repeats)]
 random.Random(a.seed).shuffle(matrix)
 commit=subprocess.run(['git','rev-parse','--verify','HEAD'],cwd=ROOT,capture_output=True,text=True)
-(outdir/'manifest.json').write_text(json.dumps({'parameters':vars(a),'run_order':matrix,'generator_platform':sys.platform,'python':sys.version,'git_commit':commit.stdout.strip() if commit.returncode==0 else None,'git_status':subprocess.run(['git','status','--porcelain'],cwd=ROOT,capture_output=True,text=True).stdout,'source_sha256':{str(f.relative_to(ROOT)):hashlib.sha256(f.read_bytes()).hexdigest() for folder in ['cmd','lab'] for f in (ROOT/folder).rglob('*') if f.is_file() and f.suffix in ['.go','.py']},'vm_binary':remote_run(f'sha256sum {remote}/bin/quic-server; ~/opt/go/bin/go version -m {remote}/bin/quic-server'),'vm':remote_run('uname -a; nproc; free -b; df -h /; ~/opt/go/bin/go version; sysctl net.core.rmem_max net.core.wmem_max; tc qdisc show'),'pip_freeze':subprocess.run([sys.executable,'-m','pip','freeze'],capture_output=True,text=True).stdout},indent=2))
+(outdir/'manifest.json').write_text(json.dumps({'parameters':vars(a),'run_order':matrix,'generator_platform':sys.platform,'python':sys.version,'git_commit':commit.stdout.strip() if commit.returncode==0 else None,'git_status':subprocess.run(['git','status','--porcelain'],cwd=ROOT,capture_output=True,text=True).stdout,'source_sha256':{str(f.relative_to(ROOT)):hashlib.sha256(f.read_bytes()).hexdigest() for folder in ['lab-server','traffic-builder','experiments','tools'] for f in (ROOT/folder).rglob('*') if f.is_file() and f.suffix in ['.go','.py']},'vm_binary':remote_run(f'sha256sum {remote}/lab-server/bin/quic-server; ~/opt/go/bin/go version -m {remote}/lab-server/bin/quic-server'),'vm':remote_run('uname -a; nproc; free -b; df -h /; ~/opt/go/bin/go version; sysctl net.core.rmem_max net.core.wmem_max; tc qdisc show'),'pip_freeze':subprocess.run([sys.executable,'-m','pip','freeze'],capture_output=True,text=True).stdout},indent=2))
 try:
  for scenario,policy,rep in matrix:
     name=f'{scenario}-{policy}-r{rep:02d}';d=outdir/name;d.mkdir();rp=remote+'/results/'+outdir.name+'/'+name
@@ -58,10 +58,10 @@ try:
     pid=None;monitor=None;children=[]
     try:
         # Run shell explicitly: pid belongs to exec-ed server, not an intermediate shell.
-        cmd=f'nohup sh -c '+shlex.quote(f'cd {remote}; exec ./bin/quic-server -listen {a.host}:4433 -policy {policy} -rate {a.rate_threshold} -pending-high {a.pending_high} -metrics {rp}/server.csv')+f' >{rp}/server.log 2>&1 </dev/null & echo $!'
+        cmd=f'nohup sh -c '+shlex.quote(f'cd {remote}; exec ./lab-server/bin/quic-server -listen {a.host}:4433 -policy {policy} -rate {a.rate_threshold} -pending-high {a.pending_high} -metrics {rp}/server.csv')+f' >{rp}/server.log 2>&1 </dev/null & echo $!'
         pid=int(remote_run(cmd));time.sleep(1.5)
         remote_run(f'kill -0 {pid}; grep ready {rp}/server.log')
-        monitor=int(remote_run(f'nohup python3 {remote}/lab/monitor.py {pid} {rp}/process.csv >{rp}/monitor.log 2>&1 </dev/null & echo $!'))
+        monitor=int(remote_run(f'nohup python3 {remote}/lab-server/monitor.py {pid} {rp}/process.csv >{rp}/monitor.log 2>&1 </dev/null & echo $!'))
         print(f'Running {name}',flush=True)
         legit=traffic(d/'legit.csv','legit',a.legit_rate,a.seconds);children.append(legit)
         time.sleep(a.seconds*.25)

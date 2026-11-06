@@ -37,5 +37,5 @@ PY
   rmdir "$state"
   tc qdisc show dev "$iface"
   ;;
- *) echo 'Usage: sudo bash scripts/netem.sh on|off|status [interface] [delay_ms] [loss_percent]'; exit 1 ;;
+ *) echo 'Usage: sudo bash lab-server/netem.sh on|off|status [interface] [delay_ms] [loss_percent]'; exit 1 ;;
 esac

@@ -1,27 +1,36 @@
-# Lab QUIC Adaptive Retry
+# QUIC Adaptive Retry
 
-Lab ini dipakai untuk mempelajari biaya pembentukan koneksi QUIC dan menguji kebijakan Retry. Server berjalan di Ubuntu VM. Laptop Windows menjalankan klien sah, pembangkit beban, dan pengatur eksperimen.
+Repository untuk server QUIC Ubuntu dan pembangkit trafik Windows. Keduanya berkomunikasi melalui jaringan host-only VirtualBox. QUIC adalah protokol transport di atas UDP yang menggunakan TLS 1.3; lab ini berfokus pada handshake dan Retry, dengan layanan echo sederhana tanpa HTTP/3.
 
-Mulai dari [panduan membuat lab](docs/01-membuat-lab.md), kemudian baca [cara eksperimen dan membaca hasil](docs/02-eksperimen.md). Catatan mesin dan pengujian tersedia di [status lab](docs/03-status-lab.md).
+## Struktur repository
 
-Untuk tahap sesudah pilot, gunakan [rencana validasi untuk paper](docs/04-rencana-validasi.md).
+| Folder | Isi | Mesin |
+|---|---|---|
+| [lab-server](lab-server/README.md) | Server quic-go, instalasi Go, konfigurasi buffer, monitor, alat jaringan | Ubuntu VM |
+| [traffic-builder](traffic-builder/README.md) | Klien/generator Python dan installer Windows/Linux | Windows; Linux untuk alternatif satu VM |
+| [experiments](experiments/README.md) | Pengatur run, analisis, dan pemeriksaan hasil | Disiapkan ketika masuk tahap eksperimen |
+| [tools](tools/README.md) | Bantuan SSH dan pemindahan source/hasil | Laptop pengelola, opsional |
 
-## Isi repository
+## Instalasi server Ubuntu
 
-```text
-cmd/server/       server QUIC dan controller Retry
-lab/traffic.py    klien sah serta pembangkit Initial terbatas
-lab/run.py        pengatur eksperimen Windows -> VM
-lab/monitor.py    pengukur CPU/RSS proses di Linux
-lab/analyze.py    ringkasan hasil per run
-tools/vm.py       kirim kode, jalankan perintah, ambil hasil lewat SSH
-scripts/          persiapan lingkungan
-docs/             panduan tim
-go.mod, go.sum    versi dependensi server
-requirements*    versi dependensi Python
-results/          data lokal, tidak masuk Git
+Pada Ubuntu 24.04 LTS x86-64 dengan akses sudo, Git, dan OpenSSH Server:
+
+```bash
+git clone https://github.com/rizkidsaputra/quic-adaptive-retry.git
+cd quic-adaptive-retry
+bash lab-server/setup.sh
 ```
 
-Implementasi awal memakai QUIC v1 dan ALPN `quic-lab-v1`, dengan layanan echo sederhana. Ini bukan server HTTP/3: kita mengisolasi pembentukan koneksi dari pemrosesan HTTP dan QPACK. Sertifikat dibuat saat server mulai dan hanya digunakan di lab. Klien lab menonaktifkan verifikasi sertifikat; jangan menyalin pengaturan itu ke aplikasi produksi.
+## Instalasi traffic builder Windows
 
-Repo ini merupakan prototipe eksperimen. Threshold bawaan adalah titik awal pilot, belum hasil optimasi atau bukti efektivitas. S0–S4 sudah mempunyai runner; S5 membutuhkan konfigurasi jaringan yang dijelaskan terpisah. Validasi aioquic sebagai server dan evaluasi statistik antar-run belum diimplementasikan.
+Pada PowerShell Windows dengan Git dan Python 3.11 atau lebih baru:
+
+```powershell
+git clone https://github.com/rizkidsaputra/quic-adaptive-retry.git
+Set-Location quic-adaptive-retry
+powershell -ExecutionPolicy Bypass -File .\traffic-builder\setup.ps1
+```
+
+Perintah clone mengasumsikan repo sudah diunggah dan akun tim memiliki akses. Installer menyiapkan lingkungan tanpa memulai eksperimen. Penjelasan script, parameter, serta lokasi keluaran ada pada README masing-masing folder.
+
+Raw results, binary, dan virtual environment tidak masuk Git. Password SSH tidak disimpan dalam source. Kode eksperimen dipertahankan untuk tahap berikutnya; penyiapan lab hanya membutuhkan dua installer di atas.

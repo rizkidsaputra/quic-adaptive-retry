@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd "$(dirname "$0")"
 sudo apt-get update
 sudo apt-get install -y git python3 python3-venv sysstat iproute2 tcpdump curl ca-certificates
 sudo install -m 644 config/90-quic-lab.conf /etc/sysctl.d/90-quic-lab.conf
@@ -12,11 +13,5 @@ if [ ! -x "$HOME/opt/go/bin/go" ]; then
 fi
 export PATH="$HOME/opt/go/bin:$PATH"
 test "$(go env GOVERSION)" = go1.27.3 || { echo 'Expected go1.27.3'; exit 1; }
-python3 -m venv .venv
-if [ -f requirements-linux.lock ]; then
-  .venv/bin/python -m pip install -r requirements-linux.lock
-else
-  .venv/bin/python -m pip install -r requirements.txt
-fi
 go mod download
 go build -o bin/quic-server ./cmd/server

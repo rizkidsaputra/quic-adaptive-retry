@@ -1,0 +1,2 @@
+-r ../traffic-builder/requirements.txt
+-r ../tools/requirements.txt
