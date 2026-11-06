@@ -1,0 +1,8 @@
+bin/
+results/
+.venv/
+__pycache__/
+*.key
+*.pem
+*.pcap
+*.pcapng
