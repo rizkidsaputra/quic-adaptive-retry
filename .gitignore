@@ -2,6 +2,7 @@ bin/
 results/
 .venv/
 __pycache__/
+.env
 *.key
 *.pem
 *.crt

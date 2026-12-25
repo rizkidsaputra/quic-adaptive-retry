@@ -1,51 +1,55 @@
-# Pengatur Eksperimen, Analisis, dan Laporan Terverifikasi
+# Eksperimen, Runner, dan Laporan Hasil
 
-Folder ini berisi runner eksperimen HTTP/3 terpadu, validator *quality gate*, jadwal contoh, serta laporan hasil eksperimen fisik yang sudah terverifikasi.
+Folder ini berisi runner eksperimen HTTP/3 (`runner_http3.py`), pemeriksa hasil (`analyze_http3.py`), contoh jadwal JSON (`schedules/`), dan laporan hasil pengujian fisik (`reports/`).
 
-## Isi Folder
+## Cara Kerja Runner (`runner_http3.py`)
 
-| File / Folder | Fungsi |
-|---|---|
-| `runner_http3.py` | Runner terpadu HTTP/3 + HTTP/2 + fallback dengan generator berimbang 5 proses, capture `tcpdump`, monitor CPU/RSS, dan SSH/SFTP auto-reconnect |
-| `analyze_http3.py` | Evaluator metrik deadline (`100/250/500/1000/3000 ms`), P50/P95, CPU/RSS, dan pemeriksaan *quality gate* |
-| `schedules/` | Jadwal JSON siap pakai (`sample-transition-fwd.json`, `sample-transition-rev.json`, `sample-mix.json`, `sample-wan-flash.json`) |
-| `reports/` | Laporan terverifikasi (`REPORT.md`, `DECISION.md`, `analysis_master.json`, `*-iobench.json`, `preflight.json`, `validation.json`) dari 3 kampanye fisik (253/276 valid) |
-| `run.py`, `analyze.py`, `check_results.py`, `check-loopback.sh` | Skrip runner/analisis tahap awal (echo lab) |
-| `requirements.txt`, `requirements-*.lock` | Dependensi Python (`aioquic`, `h2`, `paramiko`) |
+Runner membagi pembangkitan trafik ke 5 proses Python agar antrean jadwal tidak menumpuk di satu proses. Ada dua mode yang didukung:
 
-## Menjalankan `runner_http3.py`
+1. **Mode lokal (`--local` atau `QUIC_LAB_MODE=local`)**
+   Menjalankan server dan generator di satu komputer yang sama (default `127.0.0.1:8443`). Tidak memerlukan SSH atau `sudo`, bisa dipakai di Linux, macOS, maupun Windows.
 
-Siapkan variabel lingkungan (kredensial tidak disimpan di source):
+2. **Mode remote (`QUIC_LAB_MODE=remote`)**
+   Generator berjalan di komputer ini, sedangkan server, monitor CPU/RAM, dan `tcpdump` dijalankan di komputer Linux terpisah lewat SSH. Mendukung login pakai SSH key (`QUIC_LAB_SSH_KEY`) maupun password (`QUIC_LAB_PASSWORD`).
 
-```powershell
-$env:QUIC_LAB_HOST = "192.168.33.2"
-$env:QUIC_LAB_SOURCE = "192.168.33.1"
-$env:QUIC_LAB_USER = "<ssh_user>"
-$env:QUIC_LAB_PASSWORD = "<ssh_password>"
-$env:QUIC_LAB_IFACE = "enp0s31f6"
-$env:QUIC_LAB_REMOTE_BASE = "/home/<ssh_user>/quic-adaptive-retry/lab-server"
-$env:QUIC_LAB_CERT = ".\lab.crt"
+Konfigurasi cukup ditulis di file `.env` pada root repo (salin dari `.env.example`).
 
-python experiments/runner_http3.py eth-lan-fwd experiments/schedules/sample-transition-fwd.json
-python experiments/analyze_http3.py results/http3/eth-lan-fwd
+## Contoh Menjalankan
+
+Mode lokal (1 komputer):
+
+```bash
+python experiments/runner_http3.py --local coba-lokal experiments/schedules/sample-transition-fwd.json
+python experiments/analyze_http3.py results/http3/coba-lokal
 ```
+
+Mode remote (2 komputer, setelah `.env` diisi):
+
+```bash
+python experiments/runner_http3.py uji-lan experiments/schedules/sample-transition-fwd.json
+python experiments/analyze_http3.py results/http3/uji-lan
+```
+
+Jika akun SSH di server tidak punya izin `sudo` untuk `tcpdump`, tambahkan `QUIC_LAB_SKIP_CAPTURE=1` di `.env`.
 
 ## Skenario yang Didukung
 
-- `benign`: trafik sah murni (`h3`, `h2`, `fallback`)
-- `a1`: flood QUIC Initial tanpa balas Retry
-- `a2`: flood QUIC Initial yang membalas Retry token lalu berhenti sebelum TLS selesai
-- `mix`: campuran simultan 50:50 A1 + A2
-- `flash`: lonjakan sah 60 `h3`/s
-- `transition`: transisi maju 5 fase (`warm → A1 → A2 → Flash → recovery`)
-- `rev_transition`: transisi balik 5 fase (`warm → A2 → A1 → Flash → recovery`)
+- `benign` : trafik pengguna sah murni (`5 h3/s`, `5 h2/s`, `5 fallback/s`).
+- `flash` : lonjakan pengguna sah (`60 h3/s` ditambah `5 h2/s` dan `5 fallback/s`).
+- `a1` : flood paket Initial tanpa membalas Retry.
+- `a2` : flood paket Initial yang membalas token Retry lalu berhenti sebelum TLS selesai.
+- `mix` : campuran simultan 50:50 antara `a1` dan `a2`.
+- `transition` : lima fase beruntun `warm -> A1 -> A2 -> Flash -> recovery`.
+- `rev_transition` : lima fase beruntun urutan balik `warm -> A2 -> A1 -> Flash -> recovery`.
 
-## Quality Gate (`analyze_http3.py`)
+Contoh berkas jadwal tersedia di `schedules/`: `sample-transition-fwd.json`, `sample-transition-rev.json`, `sample-mix.json`, dan `sample-wan-flash.json`.
 
-Satu run dinyatakan **valid** hanya bila seluruh syarat berikut terpenuhi:
-1. `skips == 0` (nol `generator_skip` pada sisi klien)
-2. `p95_lag_ms <= 25.0` ms (penjadwalan generator tidak tertinggal)
-3. `dropped_kernel == 0` pada `capture.log` (`tcpdump`)
-4. `admission.json` tersimpan utuh dan `resources.csv` memiliki minimal 5 sampel
+## Syarat Validitas Hasil (`analyze_http3.py`)
 
-Run yang tidak lolos gate tetap disimpan secara transparan dan tidak dihapus diam-diam.
+Satu sesi dinyatakan valid pada pengujian penuh jika:
+- `skips == 0` (tidak ada permintaan yang terlewat di sisi generator),
+- `p95_lag_ms <= 25.0` ms (jadwal pengiriman tidak tertinggal),
+- `dropped_kernel == 0` pada `capture.log` (jika capture aktif),
+- `admission.json` dan `resources.csv` (minimal 5 sampel) tersimpan utuh.
+
+Sesi yang gagal syarat tetap disimpan apa adanya agar evaluasi tetap transparan.
