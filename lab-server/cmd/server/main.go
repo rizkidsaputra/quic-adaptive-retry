@@ -2,177 +2,437 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/csv"
-	"encoding/pem"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
-	quic "github.com/quic-go/quic-go"
-	"golang.org/x/time/rate"
-	"io"
 	"log"
-	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
+	"runtime/pprof"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	ratelimit "golang.org/x/time/rate"
 )
 
-type key struct{}
-type attempt struct{ once sync.Once }
+type ticketKey struct{}
+type ticket struct{ once sync.Once }
 
-func certificate() tls.Certificate {
-	k, e := rsa.GenerateKey(rand.Reader, 2048)
-	if e != nil {
-		panic(e)
-	}
-	t := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "quic-lab"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	d, e := x509.CreateCertificate(rand.Reader, t, t, &k.PublicKey, k)
-	if e != nil {
-		panic(e)
-	}
-	c, e := tls.X509KeyPair(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: d}), pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}))
-	if e != nil {
-		panic(e)
-	}
-	return c
+type measurements struct {
+	offered        atomic.Int64
+	admitted       atomic.Int64
+	rejectedRate   atomic.Int64
+	rejectedCap    atomic.Int64
+	completed      atomic.Int64
+	failed         atomic.Int64
+	pending        atomic.Int64
+	peak           atomic.Int64
+	verifyCalls    atomic.Int64
+	retryDecisions atomic.Int64
 }
-func rss() int64 {
-	b, _ := os.ReadFile("/proc/self/status")
-	for _, l := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(l, "VmRSS:") {
-			f := strings.Fields(l)
-			n, _ := strconv.ParseInt(f[1], 10, 64)
-			return n * 1024
-		}
-	}
-	return -1
+
+type admission struct {
+	mu     sync.Mutex
+	rate   float64
+	burst  float64
+	tokens float64
+	last   time.Time
+	cap    int64
+	m      *measurements
 }
-func main() {
-	addr := flag.String("listen", "0.0.0.0:4433", "UDP bind address")
-	policy := flag.String("policy", "never", "never|always|static|adaptive")
-	threshold := flag.Float64("rate", 100, "static rate/s; adaptive high rate EWMA")
-	pendingHigh := flag.Int64("pending-high", 100, "adaptive pending high watermark")
-	timeout := flag.Duration("handshake-timeout", 5*time.Second, "maximum handshake idle timeout")
-	metrics := flag.String("metrics", "server.csv", "CSV output")
-	flag.Parse()
-	if *threshold <= 0 || *pendingHigh <= 0 {
-		log.Fatal("thresholds must be positive")
+
+func (a *admission) take() (bool, string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	if a.rate > 0 {
+		a.tokens = min(a.burst, a.tokens+now.Sub(a.last).Seconds()*a.rate)
+		a.last = now
 	}
-	if *policy != "never" && *policy != "always" && *policy != "static" && *policy != "adaptive" {
-		log.Fatal("invalid policy")
+	if a.cap > 0 && a.m.pending.Load() >= a.cap {
+		return false, "cap"
 	}
-	f, e := os.Create(*metrics)
-	if e != nil {
-		log.Fatal(e)
+	if a.rate > 0 && a.tokens < 1 {
+		return false, "rate"
 	}
-	defer f.Close()
-	w := csv.NewWriter(f)
-	defer w.Flush()
-	w.Write([]string{"unix_time", "unvalidated_callbacks_total", "retry_decisions_total", "admitted_total", "pending", "completed_total", "failed_before_completion_total", "rss_bytes", "rate_ewma", "retry_mode", "mode_switches"})
-	w.Flush()
-	var callbacks, retries, admitted, pending, completed, failed, switches atomic.Int64
-	var mode atomic.Bool
-	limiter := rate.NewLimiter(rate.Limit(*threshold), max(1, int(*threshold)))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	conn, e := net.ListenPacket("udp", *addr)
-	if e != nil {
-		log.Fatal(e)
+	if a.rate > 0 {
+		a.tokens--
 	}
-	tr := &quic.Transport{Conn: conn}
-	tr.VerifySourceAddress = func(net.Addr) bool {
-		callbacks.Add(1)
-		r := false
-		switch *policy {
-		case "always":
-			r = true
-		case "static":
-			r = !limiter.Allow()
-		case "adaptive":
-			r = mode.Load()
+	n := a.m.pending.Add(1)
+	if n > a.m.peak.Load() {
+		a.m.peak.Store(n)
+	}
+	return true, ""
+}
+
+func (m *measurements) release(t *ticket, success bool) {
+	t.once.Do(func() {
+		m.pending.Add(-1)
+		if success {
+			m.completed.Add(1)
+		} else {
+			m.failed.Add(1)
 		}
-		if r {
-			retries.Add(1)
-		}
-		return r
+	})
+}
+
+type observedListener struct {
+	*quic.EarlyListener
+	m *measurements
+}
+
+func (l *observedListener) Accept(ctx context.Context) (*quic.Conn, error) {
+	conn, err := l.EarlyListener.Accept(ctx)
+	if err != nil {
+		return nil, err
 	}
-	tr.ConnContext = func(c context.Context, _ *quic.ClientInfo) (context.Context, error) {
-		s := &attempt{}
-		admitted.Add(1)
-		pending.Add(1)
-		go func() { <-c.Done(); s.once.Do(func() { pending.Add(-1); failed.Add(1) }) }()
-		return context.WithValue(c, key{}, s), nil
+	t, ok := conn.Context().Value(ticketKey{}).(*ticket)
+	if !ok {
+		return nil, errors.New("missing admission ticket")
 	}
-	tlsConf := &tls.Config{Certificates: []tls.Certificate{certificate()}, NextProtos: []string{"quic-lab-v1"}, MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519}}
-	listener, e := tr.ListenEarly(tlsConf, &quic.Config{Versions: []quic.Version{quic.Version1}, HandshakeIdleTimeout: *timeout, MaxIdleTimeout: 10 * time.Second, MaxIncomingStreams: 1, MaxIncomingUniStreams: -1})
-	if e != nil {
-		log.Fatal(e)
-	}
-	defer tr.Close()
-	defer listener.Close()
 	go func() {
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
-		var previous int64
-		var ewma float64
-		lastSwitch := time.Now().Add(-3 * time.Second)
-		for {
+		select {
+		case <-conn.HandshakeComplete():
+			l.m.release(t, true)
+		case <-conn.Context().Done():
 			select {
-			case <-ctx.Done():
-				return
-			case now := <-tick.C:
-				n := callbacks.Load()
-				ewma = .3*float64(n-previous) + .7*ewma
-				previous = n
-				if *policy == "adaptive" && now.Sub(lastSwitch) >= 3*time.Second {
-					next := mode.Load()
-					if !next && (ewma >= *threshold || pending.Load() >= *pendingHigh) {
-						next = true
-					}
-					if next && ewma < *threshold*.5 && pending.Load() < *pendingHigh/2 {
-						next = false
-					}
-					if next != mode.Load() {
-						mode.Store(next)
-						switches.Add(1)
-						lastSwitch = now
-					}
-				}
-				row := []string{fmt.Sprintf("%.6f", float64(now.UnixNano())/1e9), fmt.Sprint(n), fmt.Sprint(retries.Load()), fmt.Sprint(admitted.Load()), fmt.Sprint(pending.Load()), fmt.Sprint(completed.Load()), fmt.Sprint(failed.Load()), fmt.Sprint(rss()), fmt.Sprintf("%.3f", ewma), fmt.Sprint(mode.Load()), fmt.Sprint(switches.Load())}
-				w.Write(row)
-				w.Flush()
+			case <-conn.HandshakeComplete():
+				l.m.release(t, true)
+			default:
+				l.m.release(t, false)
 			}
 		}
 	}()
-	log.Printf("ready %s policy=%s pid=%d", *addr, *policy, os.Getpid())
-	go func() { <-ctx.Done(); listener.Close() }()
-	for {
-		c, e := listener.Accept(ctx)
-		if e != nil {
-			break
-		}
-		go func(c *quic.Conn) {
-			select {
-			case <-c.HandshakeComplete():
-				s := c.Context().Value(key{}).(*attempt)
-				s.once.Do(func() { pending.Add(-1); completed.Add(1) })
-			case <-c.Context().Done():
-				return
-			}
-			stream, e := c.AcceptStream(ctx)
-			if e == nil {
-				io.Copy(stream, stream)
-				stream.Close()
-			}
-		}(c)
+	return conn, nil
+}
+
+// adaptiveController v2 uses instantaneous Retry pass-through ratio (admit_rate / verify_rate)
+// and handshake completion rate (complete_rate) to separate A1, A2, and legitimate Flash Crowd
+// without delayed-feedback confounding from 2s idle-timeout expirations.
+type adaptiveController struct {
+	mu           sync.RWMutex
+	enabled      bool
+	mode         string
+	retryActive  bool
+	lowThresh    float64
+	highThresh   float64
+	lastVerify   int64
+	lastComplete int64
+	lastFail     int64
+	lastAdmit    int64
+	modeSwitches int64
+	modeTicks    int
+	series       []map[string]any
+	startTime    time.Time
+}
+
+func newAdaptiveController(enabled bool, lowThresh, highThresh float64) *adaptiveController {
+	return &adaptiveController{
+		enabled:    enabled,
+		mode:       "normal",
+		lowThresh:  lowThresh,
+		highThresh: highThresh,
+		startTime:  time.Now(),
 	}
+}
+
+func (ac *adaptiveController) shouldRetry() bool {
+	ac.mu.RLock()
+	defer ac.mu.RUnlock()
+	return ac.retryActive
+}
+
+func (ac *adaptiveController) step(m *measurements, dt float64) {
+	if dt <= 0 {
+		dt = 0.5
+	}
+	v := m.verifyCalls.Load()
+	c := m.completed.Load()
+	f := m.failed.Load()
+	ad := m.admitted.Load()
+	pend := m.pending.Load()
+	ret := m.retryDecisions.Load()
+
+	dv := float64(v-ac.lastVerify) / dt
+	dc := float64(c-ac.lastComplete) / dt
+	df := float64(f-ac.lastFail) / dt
+	dad := float64(ad-ac.lastAdmit) / dt
+	ac.lastVerify, ac.lastComplete, ac.lastFail, ac.lastAdmit = v, c, f, ad
+
+	passThrough := 0.0
+	if dv >= 1.0 {
+		passThrough = dad / dv
+	}
+	compOfAdmit := 1.0
+	if dad >= 1.0 {
+		compOfAdmit = dc / dad
+	}
+
+	ac.mu.Lock()
+	defer ac.mu.Unlock()
+
+	if ac.enabled {
+		prevMode := ac.mode
+		ac.modeTicks++
+
+		switch ac.mode {
+		case "normal":
+			if dv >= ac.highThresh {
+				if dc >= 30.0 && compOfAdmit >= 0.55 {
+					ac.mode = "flash_ok"
+					ac.retryActive = false
+				} else {
+					ac.mode = "retry_a1"
+					ac.retryActive = true
+				}
+			}
+
+		case "retry_a1":
+			// Wait at least 1 tick (0.5s) after entering retry_a1 before evaluating pass-through
+			if dv < ac.lowThresh && pend < 20 {
+				ac.mode = "normal"
+				ac.retryActive = false
+			} else if ac.modeTicks >= 2 {
+				if dc >= 30.0 && compOfAdmit >= 0.55 {
+					// Legitimate flash crowd passing Retry and completing!
+					ac.mode = "flash_ok"
+					ac.retryActive = false
+				} else if passThrough >= 0.55 && dc < 25.0 {
+					// High token pass-through with low completion -> A2 flood!
+					// Retry is not filtering attackers; turn Retry OFF to avoid extra work.
+					ac.mode = "bypass_a2"
+					ac.retryActive = false
+				}
+				// Otherwise passThrough < 0.55 -> Retry IS filtering A1 effectively; stay in retry_a1!
+			}
+
+		case "bypass_a2":
+			if dv < ac.lowThresh && pend < 20 {
+				ac.mode = "normal"
+				ac.retryActive = false
+			} else if dc >= 30.0 && compOfAdmit >= 0.55 {
+				ac.mode = "flash_ok"
+				ac.retryActive = false
+			} else if ac.modeTicks >= 12 {
+				// Every 6s, briefly re-probe with retry_a1 in case workload shifted back to A1
+				ac.mode = "retry_a1"
+				ac.retryActive = true
+			}
+
+		case "flash_ok":
+			if dv < ac.lowThresh && pend < 20 {
+				ac.mode = "normal"
+				ac.retryActive = false
+			} else if dv >= ac.highThresh && dc < 25.0 && pend >= 35 {
+				// Completion dropped while arrival stayed high -> shifted to attack
+				ac.mode = "retry_a1"
+				ac.retryActive = true
+			}
+		}
+
+		if ac.mode != prevMode {
+			ac.modeSwitches++
+			ac.modeTicks = 0
+		}
+	}
+
+	ac.series = append(ac.series, map[string]any{
+		"t_s":           round3(time.Since(ac.startTime).Seconds()),
+		"mode":          ac.mode,
+		"retry_active":  ac.retryActive,
+		"verify_rate":   round2(dv),
+		"admit_rate":    round2(dad),
+		"complete_rate": round2(dc),
+		"fail_rate":     round2(df),
+		"pass_through":  round3(passThrough),
+		"pending":       pend,
+		"retry_total":   ret,
+	})
+}
+
+func round2(x float64) float64 { return float64(int64(x*100+0.5)) / 100 }
+func round3(x float64) float64 { return float64(int64(x*1000+0.5)) / 1000 }
+
+func main() {
+	addr := flag.String("addr", "0.0.0.0:8443", "listen address host:port")
+	certPath := flag.String("cert", "lab.crt", "TLS certificate path")
+	keyPath := flag.String("key", "lab.key", "TLS private key path")
+	retry := flag.Bool("retry", false, "require Always Retry")
+	verifyRate := flag.Float64("verify-rate", 0, "unvalidated attempts/s allowed without Retry; zero disables load-triggered Retry")
+	verifyBurst := flag.Int("verify-burst", 32, "token bucket burst for verify-rate")
+	adaptive := flag.Bool("adaptive", false, "enable progress-aware adaptive Retry controller v2")
+	adaptLow := flag.Float64("adapt-low", 25, "adaptive low verify rate threshold (attempts/s)")
+	adaptHigh := flag.Float64("adapt-high", 45, "adaptive high verify rate threshold (attempts/s)")
+	timeout := flag.Duration("idle-handshake", 2*time.Second, "native handshake idle timeout; total is twice this")
+	rate := flag.Float64("admit-rate", 0, "global admission/s; zero disables")
+	burst := flag.Float64("admit-burst", 32, "admission token bucket burst")
+	capLimit := flag.Int64("admit-cap", 0, "incomplete handshake cap; zero disables")
+	metricsPath := flag.String("metrics", "", "JSON summary at process stop")
+	cpuProfPath := flag.String("cpuprofile", "", "optional Go CPU pprof output path")
+	flag.Parse()
+
+	observe := os.Getenv("QUIC_LAB_OBSERVE") != "0"
+	if !observe && (*rate > 0 || *capLimit > 0 || *adaptive) {
+		log.Fatal("observer-off control cannot enable admission limits or adaptive controller")
+	}
+
+	var profFile *os.File
+	if *cpuProfPath != "" {
+		f, err := os.Create(*cpuProfPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		profFile = f
+		if err := pprof.StartCPUProfile(profFile); err != nil {
+			log.Fatal(err)
+		}
+	}
+
+	m := &measurements{}
+	a := &admission{rate: *rate, burst: *burst, tokens: *burst, last: time.Now(), cap: *capLimit, m: m}
+	ac := newAdaptiveController(*adaptive, *adaptLow, *adaptHigh)
+
+	ticker := time.NewTicker(500 * time.Millisecond)
+	go func() {
+		last := time.Now()
+		for t := range ticker.C {
+			ac.step(m, t.Sub(last).Seconds())
+			last = t
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM, os.Interrupt)
+	go func() {
+		<-stop
+		ticker.Stop()
+		if profFile != nil {
+			pprof.StopCPUProfile()
+			_ = profFile.Close()
+		}
+		ac.mu.RLock()
+		seriesCopy := append([]map[string]any(nil), ac.series...)
+		switches := ac.modeSwitches
+		finalMode := ac.mode
+		ac.mu.RUnlock()
+
+		summary := map[string]any{
+			"server_version":                    "server_phys_v2",
+			"addr":                              *addr,
+			"admission_observer":                observe,
+			"adaptive":                          *adaptive,
+			"adaptive_low":                      *adaptLow,
+			"adaptive_high":                     *adaptHigh,
+			"adaptive_switches":                 switches,
+			"adaptive_final_mode":               finalMode,
+			"unvalidated_callbacks":             m.verifyCalls.Load(),
+			"retry_decisions":                   m.retryDecisions.Load(),
+			"verify_rate":                       *verifyRate,
+			"verify_burst":                      *verifyBurst,
+			"offered":                           m.offered.Load(),
+			"admitted":                          m.admitted.Load(),
+			"rejected_rate":                     m.rejectedRate.Load(),
+			"rejected_cap":                      m.rejectedCap.Load(),
+			"observed_handshake_completed":      m.completed.Load(),
+			"closed_before_observed_completion": m.failed.Load(),
+			"pending_at_stop":                   m.pending.Load(),
+			"pending_peak":                      m.peak.Load(),
+			"retry":                             *retry,
+			"idle_handshake_ns":                 int64(*timeout),
+			"admit_rate":                        *rate,
+			"admit_burst":                       *burst,
+			"admit_cap":                         *capLimit,
+			"telemetry":                         seriesCopy,
+		}
+		b, e := json.MarshalIndent(summary, "", "  ")
+		if e != nil {
+			log.Fatal(e)
+		}
+		if *metricsPath != "" {
+			if e = os.WriteFile(*metricsPath, b, 0600); e != nil {
+				log.Fatal(e)
+			}
+		}
+		os.Exit(0)
+	}()
+
+	pair, err := tls.LoadX509KeyPair(*certPath, *keyPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	tlsConf := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}}
+	handler := http.NewServeMux()
+	handler.HandleFunc("/payload.txt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprint(w, "quic-lab-ok\n")
+	})
+
+	udp, err := net.ListenPacket("udp4", *addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	tcp, err := net.Listen("tcp4", *addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	verifyLimiter := ratelimit.NewLimiter(ratelimit.Limit(*verifyRate), *verifyBurst)
+	tr := &quic.Transport{
+		Conn: udp,
+		VerifySourceAddress: func(net.Addr) bool {
+			m.verifyCalls.Add(1)
+			var decision bool
+			if *adaptive {
+				decision = ac.shouldRetry()
+			} else {
+				decision = *retry || (*verifyRate > 0 && !verifyLimiter.Allow())
+			}
+			if decision {
+				m.retryDecisions.Add(1)
+			}
+			return decision
+		},
+	}
+
+	if observe {
+		tr.ConnContext = func(ctx context.Context, _ *quic.ClientInfo) (context.Context, error) {
+			m.offered.Add(1)
+			ok, reason := a.take()
+			if !ok {
+				if reason == "cap" {
+					m.rejectedCap.Add(1)
+				} else {
+					m.rejectedRate.Add(1)
+				}
+				return nil, errors.New("lab admission budget exceeded")
+			}
+			m.admitted.Add(1)
+			t := &ticket{}
+			go func() {
+				<-ctx.Done()
+				m.release(t, false)
+			}()
+			return context.WithValue(ctx, ticketKey{}, t), nil
+		}
+	}
+
+	listener, err := tr.ListenEarly(http3.ConfigureTLSConfig(tlsConf.Clone()), &quic.Config{HandshakeIdleTimeout: *timeout})
+	if err != nil {
+		log.Fatal(err)
+	}
+	h2 := &http.Server{Handler: handler, TLSConfig: tlsConf.Clone(), ReadHeaderTimeout: 60 * time.Second}
+	go func() { log.Fatal(h2.ServeTLS(tcp, *certPath, *keyPath)) }()
+	h3 := &http3.Server{Handler: handler}
+	if observe {
+		log.Fatal(h3.ServeListener(&observedListener{listener, m}))
+	}
+	log.Fatal(h3.ServeListener(listener))
 }

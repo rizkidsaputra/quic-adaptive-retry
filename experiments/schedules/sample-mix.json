@@ -1,0 +1,6 @@
+[
+  {"id": "b01-01-mix-off2",     "block": 1, "scenario": "mix", "policy": "off2",     "rate": 150, "phases": [5, 20, 5], "gomaxprocs": 2},
+  {"id": "b01-02-mix-retry2",   "block": 1, "scenario": "mix", "policy": "retry2",   "rate": 150, "phases": [5, 20, 5], "gomaxprocs": 2},
+  {"id": "b01-03-mix-rate60",   "block": 1, "scenario": "mix", "policy": "rate60",   "rate": 150, "phases": [5, 20, 5], "gomaxprocs": 2},
+  {"id": "b01-04-mix-adaptive", "block": 1, "scenario": "mix", "policy": "adaptive", "rate": 150, "phases": [5, 20, 5], "gomaxprocs": 2}
+]

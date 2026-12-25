@@ -1,18 +1,45 @@
-"""Linux per-process monitor; CPU 100% means one logical CPU."""
-import csv
+#!/usr/bin/env python3
+"""Lightweight Linux process CPU/RSS sampler for quic-server (/proc/<pid>/stat, 250 ms)."""
 import os
-from pathlib import Path
 import sys
 import time
-pid=int(sys.argv[1]);ticks=os.sysconf('SC_CLK_TCK');last=None
-with open(sys.argv[2],'w',newline='') as f:
- w=csv.writer(f);w.writerow(['unix_time','cpu_percent_one_core','rss_bytes','threads','voluntary_context_switches','nonvoluntary_context_switches'])
- while True:
-  try:
-   # comm may contain spaces; stat field 3 starts after the final ')'.
-   fields=Path(f'/proc/{pid}/stat').read_text().rsplit(')',1)[1].split()
-   cpu=(int(fields[11])+int(fields[12]))/ticks;now=time.monotonic()
-   status={x.split(':',1)[0]:x.split(':',1)[1].strip() for x in Path(f'/proc/{pid}/status').read_text().splitlines() if ':' in x}
-   percent=0 if last is None else 100*(cpu-last[0])/(now-last[1]);last=(cpu,now)
-   w.writerow([time.time(),percent,int(status.get('VmRSS','0 kB').split()[0])*1024,status.get('Threads'),status.get('voluntary_ctxt_switches'),status.get('nonvoluntary_ctxt_switches')]);f.flush();time.sleep(1)
-  except FileNotFoundError:break
+
+CLK_TCK = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
+PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
+
+
+def read_proc(pid):
+    try:
+        with open(f"/proc/{pid}/stat", "r", encoding="utf-8") as f:
+            s = f.read()
+        rparen = s.rfind(")")
+        parts = s[rparen + 2:].split()
+        utime = int(parts[11])
+        stime = int(parts[12])
+        rss_pages = int(parts[21])
+        cpu_s = (utime + stime) / CLK_TCK
+        rss_mib = (rss_pages * PAGE_SIZE) / (1024 * 1024)
+        return cpu_s, rss_mib
+    except FileNotFoundError:
+        return None
+
+
+def main():
+    pid = int(sys.argv[1])
+    duration = float(sys.argv[2])
+    print("elapsed_s,cpu_s,rss_mib", flush=True)
+    t0 = time.monotonic()
+    while True:
+        elapsed = time.monotonic() - t0
+        res = read_proc(pid)
+        if res is None:
+            break
+        cpu_s, rss_mib = res
+        print(f"{elapsed:.3f},{cpu_s:.6f},{rss_mib:.3f}", flush=True)
+        if elapsed >= duration:
+            break
+        time.sleep(0.25)
+
+
+if __name__ == "__main__":
+    main()

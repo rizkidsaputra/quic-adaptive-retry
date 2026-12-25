@@ -1,22 +1,51 @@
-# Pengatur eksperimen dan analisis
+# Pengatur Eksperimen, Analisis, dan Laporan Terverifikasi
 
-Folder untuk tahap eksperimen. Pembuatan lab cukup memasang `lab-server` dan `traffic-builder`; komponen di sini belum perlu dijalankan.
+Folder ini berisi runner eksperimen HTTP/3 terpadu, validator *quality gate*, jadwal contoh, serta laporan hasil eksperimen fisik yang sudah terverifikasi.
 
-| File | Fungsi |
+## Isi Folder
+
+| File / Folder | Fungsi |
 |---|---|
-| `run.py` | Mengacak urutan run, memulai server lewat SSH, menjalankan generator lokal, dan mengambil log |
-| `analyze.py` | Ringkasan keberhasilan, latency, CPU/RSS, pending, dan perpindahan mode per run |
-| `check_results.py` | Pemeriksaan konsistensi counter dan bukti A2 pada Always Retry |
-| `check-loopback.sh` | Tes server dan generator satu VM pada UDP 4434; otomatis menghentikan server miliknya |
-| `requirements.txt` | Gabungan dependensi generator dan SSH |
-| `requirements-*.lock` | Lingkungan pengatur run lengkap untuk setiap platform |
+| `runner_http3.py` | Runner terpadu HTTP/3 + HTTP/2 + fallback dengan generator berimbang 5 proses, capture `tcpdump`, monitor CPU/RSS, dan SSH/SFTP auto-reconnect |
+| `analyze_http3.py` | Evaluator metrik deadline (`100/250/500/1000/3000 ms`), P50/P95, CPU/RSS, dan pemeriksaan *quality gate* |
+| `schedules/` | Jadwal JSON siap pakai (`sample-transition-fwd.json`, `sample-transition-rev.json`, `sample-mix.json`, `sample-wan-flash.json`) |
+| `reports/` | Laporan terverifikasi (`REPORT.md`, `DECISION.md`, `analysis_master.json`, `*-iobench.json`, `preflight.json`, `validation.json`) dari 3 kampanye fisik (253/276 valid) |
+| `run.py`, `analyze.py`, `check_results.py`, `check-loopback.sh` | Skrip runner/analisis tahap awal (echo lab) |
+| `requirements.txt`, `requirements-*.lock` | Dependensi Python (`aioquic`, `h2`, `paramiko`) |
 
-`run.py` dijalankan pada mesin traffic builder. Interpreter yang menjalankannya juga digunakan untuk proses generator, sehingga membutuhkan aioquic dan Paramiko. Siapkan venv terpisah di `experiments/.venv` dengan lock platform yang sesuai saat tahap eksperimen dimulai.
+## Menjalankan `runner_http3.py`
 
-Server VM diharapkan berada di `/home/<user>/quic-adaptive-retry/lab-server/bin/quic-server`. Monitor berada di `lab-server/monitor.py` dan generator di `traffic-builder/traffic.py`. Nama direktori clone VM harus mengikuti pola tersebut kecuali script disesuaikan.
+Siapkan variabel lingkungan (kredensial tidak disimpan di source):
 
-Keluaran runner disimpan di `results/<batch>/<timestamp>` pada root repo. Manifest berisi parameter, commit, hash source/binary, build info Go, versi Python, dan keadaan VM/jaringan. Password diminta saat berjalan atau dibaca dari `QUIC_LAB_PASSWORD`, tanpa ditulis ke manifest. Host key harus sudah dikenal melalui OpenSSH atau `tools/vm.py`.
+```powershell
+$env:QUIC_LAB_HOST = "192.168.33.2"
+$env:QUIC_LAB_SOURCE = "192.168.33.1"
+$env:QUIC_LAB_USER = "<ssh_user>"
+$env:QUIC_LAB_PASSWORD = "<ssh_password>"
+$env:QUIC_LAB_IFACE = "enp0s31f6"
+$env:QUIC_LAB_REMOTE_BASE = "/home/<ssh_user>/quic-adaptive-retry/lab-server"
+$env:QUIC_LAB_CERT = ".\lab.crt"
 
-Analisis memakai semua attempt sah yang diluncurkan sebagai penyebut success rate, sedangkan latency dihitung hanya dari koneksi sukses. Pengguna sah tambahan S1 ikut digabungkan. Confidence interval antar-run, ablation, dan validasi server-stack lain belum otomatis. Panduan skenario dan interpretasi hasil akan dibuat terpisah.
+python experiments/runner_http3.py eth-lan-fwd experiments/schedules/sample-transition-fwd.json
+python experiments/analyze_http3.py results/http3/eth-lan-fwd
+```
 
-`check-loopback.sh` membutuhkan binary server dan venv Linux `traffic-builder/.venv` yang sudah terpasang. Raw results lama dipertahankan; commit sebelum penataan folder memakai path source yang berbeda.
+## Skenario yang Didukung
+
+- `benign`: trafik sah murni (`h3`, `h2`, `fallback`)
+- `a1`: flood QUIC Initial tanpa balas Retry
+- `a2`: flood QUIC Initial yang membalas Retry token lalu berhenti sebelum TLS selesai
+- `mix`: campuran simultan 50:50 A1 + A2
+- `flash`: lonjakan sah 60 `h3`/s
+- `transition`: transisi maju 5 fase (`warm → A1 → A2 → Flash → recovery`)
+- `rev_transition`: transisi balik 5 fase (`warm → A2 → A1 → Flash → recovery`)
+
+## Quality Gate (`analyze_http3.py`)
+
+Satu run dinyatakan **valid** hanya bila seluruh syarat berikut terpenuhi:
+1. `skips == 0` (nol `generator_skip` pada sisi klien)
+2. `p95_lag_ms <= 25.0` ms (penjadwalan generator tidak tertinggal)
+3. `dropped_kernel == 0` pada `capture.log` (`tcpdump`)
+4. `admission.json` tersimpan utuh dan `resources.csv` memiliki minimal 5 sampel
+
+Run yang tidak lolos gate tetap disimpan secara transparan dan tidak dihapus diam-diam.

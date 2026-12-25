@@ -1,0 +1,6 @@
+[
+  {"id": "b01-01-flash-off2",     "block": 1, "scenario": "flash", "policy": "off2",     "rate": 0, "phases": [5, 15, 5], "recv_timeout_s": 1.2, "gomaxprocs": 2},
+  {"id": "b01-02-flash-retry2",   "block": 1, "scenario": "flash", "policy": "retry2",   "rate": 0, "phases": [5, 15, 5], "recv_timeout_s": 1.2, "gomaxprocs": 2},
+  {"id": "b01-03-flash-rate60",   "block": 1, "scenario": "flash", "policy": "rate60",   "rate": 0, "phases": [5, 15, 5], "recv_timeout_s": 1.2, "gomaxprocs": 2},
+  {"id": "b01-04-flash-adaptive", "block": 1, "scenario": "flash", "policy": "adaptive", "rate": 0, "phases": [5, 15, 5], "recv_timeout_s": 1.2, "gomaxprocs": 2}
+]

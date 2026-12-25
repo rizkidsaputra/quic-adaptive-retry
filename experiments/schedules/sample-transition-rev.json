@@ -1,0 +1,6 @@
+[
+  {"id": "b01-01-rev-off2",     "block": 1, "scenario": "rev_transition", "policy": "off2",     "rate": 150, "phases": [5, 14, 14, 12, 6], "gomaxprocs": 2},
+  {"id": "b01-02-rev-retry2",   "block": 1, "scenario": "rev_transition", "policy": "retry2",   "rate": 150, "phases": [5, 14, 14, 12, 6], "gomaxprocs": 2},
+  {"id": "b01-03-rev-rate60",   "block": 1, "scenario": "rev_transition", "policy": "rate60",   "rate": 150, "phases": [5, 14, 14, 12, 6], "gomaxprocs": 2},
+  {"id": "b01-04-rev-adaptive", "block": 1, "scenario": "rev_transition", "policy": "adaptive", "rate": 150, "phases": [5, 14, 14, 12, 6], "gomaxprocs": 2}
+]

@@ -4,5 +4,8 @@ results/
 __pycache__/
 *.key
 *.pem
+*.crt
 *.pcap
 *.pcapng
+*.pprof
+*.csv

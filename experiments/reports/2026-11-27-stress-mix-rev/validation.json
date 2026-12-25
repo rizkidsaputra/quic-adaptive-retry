@@ -1,0 +1,11 @@
+{
+  "totals": {
+    "total_runs": 64,
+    "total_valid": 62
+  },
+  "sha256_checked": 256,
+  "sha256_matched": 256,
+  "sha256_mismatched": [],
+  "sha256_missing_local": [],
+  "laptop2_final_state": "QDISC=qdisc noqueue 0: root refcnt 2\nPORT8443=FREE\nPROCS=NONE"
+}

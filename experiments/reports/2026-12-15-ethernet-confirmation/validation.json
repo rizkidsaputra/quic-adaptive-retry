@@ -1,0 +1,20 @@
+{
+  "totals": {
+    "total_runs": 68,
+    "total_valid": 48,
+    "total_kernel_drops": 0
+  },
+  "sha256_checked": 410,
+  "sha256_matched": 410,
+  "sha256_mismatched": [],
+  "sha256_missing_local": [],
+  "credential_hits": [
+    "eth-wan-flash\\ewfl02-01-flash-rate60\\requests.csv",
+    "eth-wan-flash\\ewfl02-01-flash-rate60\\shard-1.csv",
+    "eth-lan-rev\\er02-01-rev-retry2\\requests.csv",
+    "eth-lan-rev\\er02-01-rev-retry2\\shard-2.csv",
+    "eth-lan-fwd\\ef01-01-fwd-adaptive\\requests.csv",
+    "eth-lan-fwd\\ef01-01-fwd-adaptive\\shard-0.csv"
+  ],
+  "laptop2_final_state": "QDISC=qdisc fq_codel 0: root refcnt 2 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64\nPORT8443=FREE\nPROCS=NONE"
+}

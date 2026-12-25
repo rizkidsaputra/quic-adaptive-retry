@@ -1,0 +1,50 @@
+[
+  {
+    "target": "192.168.18.11",
+    "n": 900,
+    "cpu_ms_per_send": 0.014359,
+    "wall_ms_per_send": 0.217695,
+    "block": 1,
+    "path": "wifi_to_win"
+  },
+  {
+    "target": "127.0.0.1",
+    "n": 900,
+    "cpu_ms_per_send": 0.006399,
+    "wall_ms_per_send": 0.006403,
+    "block": 1,
+    "path": "loopback"
+  },
+  {
+    "target": "192.168.18.11",
+    "n": 900,
+    "cpu_ms_per_send": 0.013331,
+    "wall_ms_per_send": 0.126,
+    "block": 2,
+    "path": "wifi_to_win"
+  },
+  {
+    "target": "127.0.0.1",
+    "n": 900,
+    "cpu_ms_per_send": 0.006438,
+    "wall_ms_per_send": 0.006449,
+    "block": 2,
+    "path": "loopback"
+  },
+  {
+    "target": "192.168.18.11",
+    "n": 900,
+    "cpu_ms_per_send": 0.01287,
+    "wall_ms_per_send": 0.121413,
+    "block": 3,
+    "path": "wifi_to_win"
+  },
+  {
+    "target": "127.0.0.1",
+    "n": 900,
+    "cpu_ms_per_send": 0.006371,
+    "wall_ms_per_send": 0.006376,
+    "block": 3,
+    "path": "loopback"
+  }
+]

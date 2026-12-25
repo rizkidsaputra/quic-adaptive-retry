@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 sudo apt-get update
-sudo apt-get install -y git python3 python3-venv sysstat iproute2 tcpdump curl ca-certificates
+sudo apt-get install -y git python3 python3-venv sysstat iproute2 tcpdump curl ca-certificates openssl ethtool
 sudo install -m 644 config/90-quic-lab.conf /etc/sysctl.d/90-quic-lab.conf
 sudo sysctl -p /etc/sysctl.d/90-quic-lab.conf
 mkdir -p "$HOME/opt"
@@ -14,4 +14,6 @@ fi
 export PATH="$HOME/opt/go/bin:$PATH"
 test "$(go env GOVERSION)" = go1.27.3 || { echo 'Expected go1.27.3'; exit 1; }
 go mod download
-go build -o bin/quic-server ./cmd/server
+go mod verify
+mkdir -p bin
+CGO_ENABLED=0 go build -o bin/quic-server ./cmd/server

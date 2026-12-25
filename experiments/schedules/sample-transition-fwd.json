@@ -1,0 +1,6 @@
+[
+  {"id": "b01-01-fwd-off2",     "block": 1, "scenario": "transition", "policy": "off2",     "rate": 150, "phases": [5, 12, 12, 12, 6], "gomaxprocs": 2},
+  {"id": "b01-02-fwd-retry2",   "block": 1, "scenario": "transition", "policy": "retry2",   "rate": 150, "phases": [5, 12, 12, 12, 6], "gomaxprocs": 2},
+  {"id": "b01-03-fwd-rate60",   "block": 1, "scenario": "transition", "policy": "rate60",   "rate": 150, "phases": [5, 12, 12, 12, 6], "gomaxprocs": 2},
+  {"id": "b01-04-fwd-adaptive", "block": 1, "scenario": "transition", "policy": "adaptive", "rate": 150, "phases": [5, 12, 12, 12, 6], "gomaxprocs": 2}
+]
